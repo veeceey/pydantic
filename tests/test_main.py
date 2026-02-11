@@ -2880,6 +2880,55 @@ def test_equality_delegation():
     assert MyModel(foo='bar') == ANY
 
 
+def test_equality_self_referencing_no_recursion_error():
+    """Test that comparing self-referencing models does not raise RecursionError (GH-10630)."""
+
+    class SelfRef(BaseModel):
+        value: int = 0
+        ref: 'SelfRef | None' = None
+
+    # Direct self-reference
+    a = SelfRef()
+    a.ref = a
+    a2 = SelfRef()
+    a2.ref = a2
+    assert a == a2  # should not raise RecursionError
+
+    # Self-reference with different values should not be equal
+    b = SelfRef(value=1)
+    b.ref = b
+    assert a != b
+
+    # Mutual references
+    m1 = SelfRef(value=1)
+    m2 = SelfRef(value=2)
+    m1.ref = m2
+    m2.ref = m1
+    m3 = SelfRef(value=1)
+    m4 = SelfRef(value=2)
+    m3.ref = m4
+    m4.ref = m3
+    assert m1 == m3  # should not raise RecursionError
+
+    # Parent-child circular reference
+    parent = SelfRef(value=1)
+    child = SelfRef(value=2)
+    parent.ref = child
+    child.ref = parent
+    parent2 = SelfRef(value=1)
+    child2 = SelfRef(value=2)
+    parent2.ref = child2
+    child2.ref = parent2
+    assert parent == parent2  # should not raise RecursionError
+
+    # Non-circular models still work normally
+    x = SelfRef(value=1, ref=SelfRef(value=2))
+    y = SelfRef(value=1, ref=SelfRef(value=2))
+    assert x == y
+    z = SelfRef(value=1, ref=SelfRef(value=3))
+    assert x != z
+
+
 def test_recursion_loop_error():
     class Model(BaseModel):
         x: list['Model']

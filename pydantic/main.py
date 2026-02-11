@@ -8,6 +8,7 @@ from __future__ import annotations as _annotations
 
 import operator
 import sys
+import threading
 import types
 import warnings
 from collections.abc import Generator, Mapping
@@ -77,6 +78,10 @@ TupleGenerator: TypeAlias = Generator[tuple[str, Any], None, None]
 IncEx: TypeAlias = Union[set[int], set[str], Mapping[int, Union['IncEx', bool]], Mapping[str, Union['IncEx', bool]]]
 
 _object_setattr = _model_construction.object_setattr
+
+# Thread-local storage for tracking object pairs currently being compared in __eq__,
+# used to prevent RecursionError when models have circular references (GH-10630).
+_eq_recursion_guard = threading.local()
 
 
 def _check_frozen(model_cls: type[BaseModel], name: str, value: Any) -> None:
@@ -1160,54 +1165,65 @@ class BaseModel(metaclass=_model_construction.ModelMetaclass):
 
         def __eq__(self, other: Any) -> bool:
             if isinstance(other, BaseModel):
-                # When comparing instances of generic types for equality, as long as all field values are equal,
-                # only require their generic origin types to be equal, rather than exact type equality.
-                # This prevents headaches like MyGeneric(x=1) != MyGeneric[Any](x=1).
-                self_type = self.__pydantic_generic_metadata__['origin'] or self.__class__
-                other_type = other.__pydantic_generic_metadata__['origin'] or other.__class__
-
-                # Perform common checks first
-                if not (
-                    self_type == other_type
-                    and getattr(self, '__pydantic_private__', None) == getattr(other, '__pydantic_private__', None)
-                    and self.__pydantic_extra__ == other.__pydantic_extra__
-                ):
-                    return False
-
-                # We only want to compare pydantic fields but ignoring fields is costly.
-                # We'll perform a fast check first, and fallback only when needed
-                # See GH-7444 and GH-7825 for rationale and a performance benchmark
-
-                # First, do the fast (and sometimes faulty) __dict__ comparison
-                if self.__dict__ == other.__dict__:
-                    # If the check above passes, then pydantic fields are equal, we can return early
+                # Recursion guard: prevent RecursionError when models have circular references (GH-10630).
+                # If we're already comparing this pair of objects, assume equality to break the cycle.
+                pair_key = (id(self), id(other))
+                seen_pairs: set[tuple[int, int]] = getattr(_eq_recursion_guard, 'seen_pairs', None) or set()
+                if pair_key in seen_pairs:
                     return True
-
-                # We don't want to trigger unnecessary costly filtering of __dict__ on all unequal objects, so we return
-                # early if there are no keys to ignore (we would just return False later on anyway)
-                model_fields = type(self).__pydantic_fields__.keys()
-                if self.__dict__.keys() <= model_fields and other.__dict__.keys() <= model_fields:
-                    return False
-
-                # If we reach here, there are non-pydantic-fields keys, mapped to unequal values, that we need to ignore
-                # Resort to costly filtering of the __dict__ objects
-                # We use operator.itemgetter because it is much faster than dict comprehensions
-                # NOTE: Contrary to standard python class and instances, when the Model class has a default value for an
-                # attribute and the model instance doesn't have a corresponding attribute, accessing the missing attribute
-                # raises an error in BaseModel.__getattr__ instead of returning the class attribute
-                # So we can use operator.itemgetter() instead of operator.attrgetter()
-                getter = operator.itemgetter(*model_fields) if model_fields else lambda _: _utils._SENTINEL
+                _eq_recursion_guard.seen_pairs = seen_pairs
+                seen_pairs.add(pair_key)
                 try:
-                    return getter(self.__dict__) == getter(other.__dict__)
-                except KeyError:
-                    # In rare cases (such as when using the deprecated BaseModel.copy() method),
-                    # the __dict__ may not contain all model fields, which is how we can get here.
-                    # getter(self.__dict__) is much faster than any 'safe' method that accounts
-                    # for missing keys, and wrapping it in a `try` doesn't slow things down much
-                    # in the common case.
-                    self_fields_proxy = _utils.SafeGetItemProxy(self.__dict__)
-                    other_fields_proxy = _utils.SafeGetItemProxy(other.__dict__)
-                    return getter(self_fields_proxy) == getter(other_fields_proxy)
+                    # When comparing instances of generic types for equality, as long as all field values are equal,
+                    # only require their generic origin types to be equal, rather than exact type equality.
+                    # This prevents headaches like MyGeneric(x=1) != MyGeneric[Any](x=1).
+                    self_type = self.__pydantic_generic_metadata__['origin'] or self.__class__
+                    other_type = other.__pydantic_generic_metadata__['origin'] or other.__class__
+
+                    # Perform common checks first
+                    if not (
+                        self_type == other_type
+                        and getattr(self, '__pydantic_private__', None) == getattr(other, '__pydantic_private__', None)
+                        and self.__pydantic_extra__ == other.__pydantic_extra__
+                    ):
+                        return False
+
+                    # We only want to compare pydantic fields but ignoring fields is costly.
+                    # We'll perform a fast check first, and fallback only when needed
+                    # See GH-7444 and GH-7825 for rationale and a performance benchmark
+
+                    # First, do the fast (and sometimes faulty) __dict__ comparison
+                    if self.__dict__ == other.__dict__:
+                        # If the check above passes, then pydantic fields are equal, we can return early
+                        return True
+
+                    # We don't want to trigger unnecessary costly filtering of __dict__ on all unequal objects, so we return
+                    # early if there are no keys to ignore (we would just return False later on anyway)
+                    model_fields = type(self).__pydantic_fields__.keys()
+                    if self.__dict__.keys() <= model_fields and other.__dict__.keys() <= model_fields:
+                        return False
+
+                    # If we reach here, there are non-pydantic-fields keys, mapped to unequal values, that we need to ignore
+                    # Resort to costly filtering of the __dict__ objects
+                    # We use operator.itemgetter because it is much faster than dict comprehensions
+                    # NOTE: Contrary to standard python class and instances, when the Model class has a default value for an
+                    # attribute and the model instance doesn't have a corresponding attribute, accessing the missing attribute
+                    # raises an error in BaseModel.__getattr__ instead of returning the class attribute
+                    # So we can use operator.itemgetter() instead of operator.attrgetter()
+                    getter = operator.itemgetter(*model_fields) if model_fields else lambda _: _utils._SENTINEL
+                    try:
+                        return getter(self.__dict__) == getter(other.__dict__)
+                    except KeyError:
+                        # In rare cases (such as when using the deprecated BaseModel.copy() method),
+                        # the __dict__ may not contain all model fields, which is how we can get here.
+                        # getter(self.__dict__) is much faster than any 'safe' method that accounts
+                        # for missing keys, and wrapping it in a `try` doesn't slow things down much
+                        # in the common case.
+                        self_fields_proxy = _utils.SafeGetItemProxy(self.__dict__)
+                        other_fields_proxy = _utils.SafeGetItemProxy(other.__dict__)
+                        return getter(self_fields_proxy) == getter(other_fields_proxy)
+                finally:
+                    seen_pairs.discard(pair_key)
 
             # other instance is not a BaseModel
             else:
