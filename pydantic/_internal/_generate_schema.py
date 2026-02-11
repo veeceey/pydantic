@@ -419,6 +419,10 @@ class GenerateSchema:
             # TODO this is an ugly hack, how do we trigger an Any schema for serialization?
             value_ser_type = core_schema.plain_serializer_function_ser_schema(lambda x: x)
 
+        # Check if any enum members have tuple values — these need special handling
+        # for JSON roundtripping because JSON arrays deserialize as lists, not tuples.
+        has_tuple_values = any(isinstance(m.value, tuple) for m in cases) if cases else False
+
         if cases:
 
             def get_json_schema(schema: CoreSchema, handler: GetJsonSchemaHandler) -> JsonSchemaValue:
@@ -437,6 +441,19 @@ class GenerateSchema:
                 ref=enum_ref,
                 metadata={'pydantic_js_functions': [get_json_schema]},
             )
+
+            if has_tuple_values:
+                # Wrap with a before-validator that converts lists to tuples so that
+                # enum values serialized as JSON arrays can be deserialized back.
+                def _list_to_tuple_recursive(v: Any) -> Any:
+                    if isinstance(v, list):
+                        return tuple(_list_to_tuple_recursive(item) for item in v)
+                    return v
+
+                enum_schema = core_schema.no_info_before_validator_function(
+                    lambda v: v if isinstance(v, enum_type) else _list_to_tuple_recursive(v),
+                    enum_schema,
+                )
 
             if self._config_wrapper.use_enum_values:
                 enum_schema = core_schema.no_info_after_validator_function(

@@ -6881,6 +6881,93 @@ def test_enum_with_namedtuple_values() -> None:
         Model2(value=NT('bar'))
 
 
+def test_enum_with_tuple_values_json_roundtrip() -> None:
+    """Enum members with tuple values can be roundtripped through JSON.
+
+    https://github.com/pydantic/pydantic/issues/10629
+    """
+
+    class TupleEnum(Enum):
+        a = 1, 2
+        b = 'hello', 'world'
+
+    class Model(BaseModel):
+        val: TupleEnum
+
+    # Test roundtrip for integer tuple value
+    m = Model(val=TupleEnum.a)
+    assert m.model_dump_json() == '{"val":[1,2]}'
+    parsed = Model.model_validate_json(m.model_dump_json())
+    assert parsed.val is TupleEnum.a
+
+    # Test roundtrip for string tuple value
+    m2 = Model(val=TupleEnum.b)
+    assert m2.model_dump_json() == '{"val":["hello","world"]}'
+    parsed2 = Model.model_validate_json(m2.model_dump_json())
+    assert parsed2.val is TupleEnum.b
+
+    # Direct enum member validation still works
+    parsed3 = Model.model_validate({'val': TupleEnum.a})
+    assert parsed3.val is TupleEnum.a
+
+    # TypeAdapter roundtrip
+    ta = TypeAdapter(TupleEnum)
+    json_bytes = ta.dump_json(TupleEnum.a)
+    assert ta.validate_json(json_bytes) is TupleEnum.a
+
+
+def test_enum_with_tuple_values_and_use_enum_values() -> None:
+    """Enum with tuple values works with use_enum_values=True."""
+
+    class TupleEnum(Enum):
+        a = 1, 2
+
+    class Model(BaseModel):
+        model_config = ConfigDict(use_enum_values=True)
+        val: TupleEnum
+
+    m = Model(val=TupleEnum.a)
+    assert m.val == (1, 2)
+    json_str = m.model_dump_json()
+    parsed = Model.model_validate_json(json_str)
+    assert parsed.val == (1, 2)
+
+
+def test_enum_with_nested_tuple_values_json_roundtrip() -> None:
+    """Enum members with nested tuple values can be roundtripped through JSON."""
+
+    class NestedTupleEnum(Enum):
+        a = (1, (2, 3))
+
+    class Model(BaseModel):
+        val: NestedTupleEnum
+
+    m = Model(val=NestedTupleEnum.a)
+    parsed = Model.model_validate_json(m.model_dump_json())
+    assert parsed.val is NestedTupleEnum.a
+
+
+def test_enum_with_mixed_tuple_and_scalar_values() -> None:
+    """Enum with both tuple and non-tuple member values."""
+
+    class MixedEnum(Enum):
+        a = 1, 2
+        b = 3
+
+    class Model(BaseModel):
+        val: MixedEnum
+
+    # Tuple value roundtrips
+    m1 = Model(val=MixedEnum.a)
+    parsed1 = Model.model_validate_json(m1.model_dump_json())
+    assert parsed1.val is MixedEnum.a
+
+    # Scalar value roundtrips
+    m2 = Model(val=MixedEnum.b)
+    parsed2 = Model.model_validate_json(m2.model_dump_json())
+    assert parsed2.val is MixedEnum.b
+
+
 @pytest.mark.skipif(
     platform.python_implementation() == 'PyPy',
     reason='PyPy has a bug in complex string parsing. A fix is implemented but not yet released.',
