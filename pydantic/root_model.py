@@ -2,6 +2,7 @@
 
 from __future__ import annotations as _annotations
 
+from collections.abc import Callable
 from copy import copy, deepcopy
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 
@@ -132,6 +133,7 @@ class RootModel(BaseModel, Generic[RootModelRootType], metaclass=_RootModelMetac
             round_trip: bool = False,
             warnings: bool | Literal['none', 'warn', 'error'] = True,
             serialize_as_any: bool = False,
+            exclude_if: Callable[[Any], bool] | None = None,
         ) -> Any:
             """This method is included just to get a more accurate return type for type checkers.
             It is included in this `if TYPE_CHECKING:` block since no override is actually necessary.

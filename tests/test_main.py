@@ -1405,6 +1405,129 @@ def test_field_exclude_if() -> None:
     assert Model(a=2, b='foo').model_dump_json() == '{}'
 
 
+def test_model_dump_exclude_if() -> None:
+    """Test the `exclude_if` parameter on `model_dump`."""
+
+    class Model(BaseModel):
+        a: int
+        b: str
+        c: list
+        d: dict
+        e: str | None = None
+
+    m = Model(a=0, b='', c=[], d={}, e=None)
+
+    # exclude_if that removes empty/falsy values (but not 0)
+    def is_empty(value: object) -> bool:
+        return isinstance(value, (list, dict, str, type(None))) and not value
+
+    assert m.model_dump(exclude_if=is_empty) == {'a': 0}
+
+    # exclude_if that removes None values (replicating exclude_none)
+    assert m.model_dump(exclude_if=lambda v: v is None) == {'a': 0, 'b': '', 'c': [], 'd': {}}
+
+    # exclude_if with no matches
+    assert m.model_dump(exclude_if=lambda v: False) == {'a': 0, 'b': '', 'c': [], 'd': {}, 'e': None}
+
+    # exclude_if that removes everything
+    assert m.model_dump(exclude_if=lambda v: True) == {}
+
+
+def test_model_dump_exclude_if_nested() -> None:
+    """Test that `exclude_if` is applied recursively to nested models."""
+
+    class Inner(BaseModel):
+        x: int
+        y: str | None = None
+
+    class Outer(BaseModel):
+        name: str
+        inner: Inner
+        items: list[int]
+
+    m = Outer(name='test', inner=Inner(x=1, y=None), items=[1, 2, 3])
+
+    # Should remove None values in nested dicts too
+    result = m.model_dump(exclude_if=lambda v: v is None)
+    assert result == {'name': 'test', 'inner': {'x': 1}, 'items': [1, 2, 3]}
+
+
+def test_model_dump_exclude_if_with_other_params() -> None:
+    """Test that `exclude_if` works with other model_dump parameters."""
+
+    class Model(BaseModel):
+        field_a: int = 0
+        field_b: str = ''
+        field_c: str | None = None
+
+    m = Model(field_a=0, field_c=None)
+
+    # exclude_if combined with exclude_unset: field_b is unset so excluded, field_c is None so exclude_if removes it
+    result = m.model_dump(exclude_unset=True, exclude_if=lambda v: v is None)
+    assert result == {'field_a': 0}
+
+    # exclude_if combined with include
+    result = m.model_dump(include={'field_a', 'field_c'}, exclude_if=lambda v: v is None)
+    assert result == {'field_a': 0}
+
+    # exclude_if combined with exclude
+    result = m.model_dump(exclude={'field_a'}, exclude_if=lambda v: v is None)
+    assert result == {'field_b': ''}
+
+
+def test_model_dump_json_exclude_if() -> None:
+    """Test the `exclude_if` parameter on `model_dump_json`."""
+    import json
+
+    class Model(BaseModel):
+        a: int
+        b: str
+        c: list
+        d: dict
+        e: str | None = None
+
+    m = Model(a=0, b='', c=[], d={}, e=None)
+
+    def is_empty(value: object) -> bool:
+        return isinstance(value, (list, dict, str, type(None))) and not value
+
+    result = json.loads(m.model_dump_json(exclude_if=is_empty))
+    assert result == {'a': 0}
+
+    result = json.loads(m.model_dump_json(exclude_if=lambda v: v is None))
+    assert result == {'a': 0, 'b': '', 'c': [], 'd': {}}
+
+
+def test_model_dump_json_exclude_if_nested() -> None:
+    """Test that `exclude_if` on `model_dump_json` works with nested models."""
+    import json
+
+    class Inner(BaseModel):
+        x: int
+        y: str | None = None
+
+    class Outer(BaseModel):
+        name: str
+        inner: Inner
+
+    m = Outer(name='test', inner=Inner(x=1, y=None))
+
+    result = json.loads(m.model_dump_json(exclude_if=lambda v: v is None))
+    assert result == {'name': 'test', 'inner': {'x': 1}}
+
+
+def test_model_dump_exclude_if_list_filtering() -> None:
+    """Test that `exclude_if` filters items inside lists."""
+
+    class Model(BaseModel):
+        items: list[int | None]
+
+    m = Model(items=[1, None, 2, None, 3])
+
+    result = m.model_dump(exclude_if=lambda v: v is None)
+    assert result == {'items': [1, 2, 3]}
+
+
 def test_revalidate_instances_never():
     class User(BaseModel):
         hobbies: list[str]

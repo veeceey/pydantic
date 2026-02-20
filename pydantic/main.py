@@ -97,6 +97,27 @@ def _model_field_setattr_handler(model: BaseModel, name: str, val: Any) -> None:
     model.__pydantic_fields_set__.add(name)
 
 
+def _apply_exclude_if(data: Any, exclude_if: Callable[[Any], bool]) -> Any:
+    """Recursively filter a serialized data structure using the `exclude_if` callable.
+
+    Args:
+        data: The serialized data (typically a dict or list).
+        exclude_if: A callable that takes a value and returns True if it should be excluded.
+
+    Returns:
+        The filtered data structure.
+    """
+    if isinstance(data, dict):
+        return {
+            key: _apply_exclude_if(value, exclude_if)
+            for key, value in data.items()
+            if not exclude_if(value)
+        }
+    elif isinstance(data, list):
+        return [_apply_exclude_if(item, exclude_if) for item in data if not exclude_if(item)]
+    return data
+
+
 def _private_setattr_handler(model: BaseModel, name: str, val: Any) -> None:
     if getattr(model, '__pydantic_private__', None) is None:
         # While the attribute should be present at this point, this may not be the case if
@@ -444,6 +465,7 @@ class BaseModel(metaclass=_model_construction.ModelMetaclass):
         warnings: bool | Literal['none', 'warn', 'error'] = True,
         fallback: Callable[[Any], Any] | None = None,
         serialize_as_any: bool = False,
+        exclude_if: Callable[[Any], bool] | None = None,
     ) -> dict[str, Any]:
         """!!! abstract "Usage Documentation"
             [`model_dump`](../concepts/serialization.md#python-mode)
@@ -470,11 +492,13 @@ class BaseModel(metaclass=_model_construction.ModelMetaclass):
             fallback: A function to call when an unknown value is encountered. If not provided,
                 a [`PydanticSerializationError`][pydantic_core.PydanticSerializationError] error is raised.
             serialize_as_any: Whether to serialize fields with duck-typing serialization behavior.
+            exclude_if: A callable that takes a field value and returns `True` if the field should be excluded
+                from the output. Applied recursively to nested models.
 
         Returns:
             A dictionary representation of the model.
         """
-        return self.__pydantic_serializer__.to_python(
+        result = self.__pydantic_serializer__.to_python(
             self,
             mode=mode,
             by_alias=by_alias,
@@ -490,6 +514,9 @@ class BaseModel(metaclass=_model_construction.ModelMetaclass):
             fallback=fallback,
             serialize_as_any=serialize_as_any,
         )
+        if exclude_if is not None:
+            result = _apply_exclude_if(result, exclude_if)
+        return result
 
     def model_dump_json(
         self,
@@ -508,6 +535,7 @@ class BaseModel(metaclass=_model_construction.ModelMetaclass):
         warnings: bool | Literal['none', 'warn', 'error'] = True,
         fallback: Callable[[Any], Any] | None = None,
         serialize_as_any: bool = False,
+        exclude_if: Callable[[Any], bool] | None = None,
     ) -> str:
         """!!! abstract "Usage Documentation"
             [`model_dump_json`](../concepts/serialization.md#json-mode)
@@ -534,10 +562,32 @@ class BaseModel(metaclass=_model_construction.ModelMetaclass):
             fallback: A function to call when an unknown value is encountered. If not provided,
                 a [`PydanticSerializationError`][pydantic_core.PydanticSerializationError] error is raised.
             serialize_as_any: Whether to serialize fields with duck-typing serialization behavior.
+            exclude_if: A callable that takes a field value and returns `True` if the field should be excluded
+                from the output. Applied recursively to nested models.
 
         Returns:
             A JSON string representation of the model.
         """
+        if exclude_if is not None:
+            import json as json_module
+
+            data = self.model_dump(
+                mode='json',
+                include=include,
+                exclude=exclude,
+                context=context,
+                by_alias=by_alias,
+                exclude_unset=exclude_unset,
+                exclude_defaults=exclude_defaults,
+                exclude_none=exclude_none,
+                exclude_computed_fields=exclude_computed_fields,
+                round_trip=round_trip,
+                warnings=warnings,
+                fallback=fallback,
+                serialize_as_any=serialize_as_any,
+                exclude_if=exclude_if,
+            )
+            return json_module.dumps(data, indent=indent, ensure_ascii=ensure_ascii)
         return self.__pydantic_serializer__.to_json(
             self,
             indent=indent,
